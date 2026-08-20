@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""
+Two-block vertical slab ray tracer (updated refractive indices)
+
+- A single ray starts in air at 45°.
+- It encounters two consecutive vertical blocks:
+    block A: x in [x_left, x_mid] with n = 2.0
+    block B: x in [x_mid, x_right] with n = 3.0  (n+1)
+  Outside these regions is air (n = 1.0).
+- Snell's law is applied at every vertical interface.
+- Prints incident/exit angles and lateral shift, and shows a plot.
+
+Run:
+  pip install numpy matplotlib
+  python ray_two_blocks_n2_n3.py
+"""
+import numpy as np
+import matplotlib.pyplot as plt
+
+def deg(x): return np.degrees(x)
+def rad(x): return np.radians(x)
+
+def unit(v):
+    v = np.array(v, dtype=float)
+    nrm = np.linalg.norm(v)
+    if nrm == 0:
+        raise ValueError("zero-length vector")
+    return v / nrm
+
+def refract_vertical_interface(T_in, n1, n2):
+    """
+    Refract across a vertical interface (normal along +x).
+    T_in: unit vector [Tx, Ty] with Tx>0 for left->right propagation.
+    Returns outgoing unit vector (forward if refraction), or reflected unit if TIR.
+    """
+    Tx, Ty = T_in
+    sin1 = Ty  # for vertical interface, sin(theta) = Ty (signed)
+    ratio = (n1 / n2) * sin1
+    if abs(ratio) > 1.0:
+        # total internal reflection: reflect across normal (flip x component)
+        return unit([-Tx, Ty])
+    sin2 = ratio
+    cos2 = np.sqrt(max(0.0, 1.0 - sin2**2))
+    Tx_out = np.sign(Tx) * cos2
+    Ty_out = sin2
+    return unit([Tx_out, Ty_out])
+
+def trace_vertical_regions(x_interfaces, n_layers, r0, T0, exit_extend=3.0):
+    """
+    Trace ray across piecewise-constant vertical regions.
+    x_interfaces: sorted list of x positions including outer boundaries,
+                  length = len(n_layers) + 1
+    n_layers: refractive index for each region between consecutive x_interfaces
+    r0: initial position [x,y]
+    T0: initial unit direction
+    Returns segments (list of (start,end) pairs), final direction, list of crossing points
+    """
+    if len(x_interfaces) != len(n_layers) + 1:
+        raise ValueError("x_interfaces length must equal len(n_layers)+1")
+
+    pos = np.array(r0, dtype=float)
+    T = unit(T0)
+    segments = []
+    crossings = []  # list of (x_boundary, point, n_before, n_after)
+
+    # iterate across internal interfaces
+    for i in range(len(n_layers) - 1):
+        x_boundary = x_interfaces[i+1]
+        n_before = n_layers[i]
+        n_after = n_layers[i+1]
+
+        if T[0] == 0:
+            t = np.inf
+        else:
+            t = (x_boundary - pos[0]) / T[0]
+        inter = pos + t * T
+        segments.append((pos.copy(), inter.copy()))
+        crossings.append((x_boundary, inter.copy(), n_before, n_after))
+
+        # refract across boundary
+        T = refract_vertical_interface(T, n_before, n_after)
+        pos = inter + 1e-12 * T
+
+    # after last interface, extend outgoing ray
+    segments.append((pos.copy(), pos + T * exit_extend))
+    return segments, T, crossings
+
+def main():
+    # Define geometry: two blocks in series
+    x_left = 0.5
+    x_mid = 2.0
+    x_right = 4.0
+
+    # Regions: left air | block A | block B | right air
+    x_interfaces = np.array([-3.0, x_left, x_mid, x_right, 8.0])  # boundaries
+    # n in each region between consecutive interfaces
+    # region 0: left air (n=1)
+    # region 1: block A (n=2)
+    # region 2: block B (n=3)  <-- n+1
+    # region 3: right air (n=1)
+    n_layers = np.array([1.0, 2.0, 3.0, 1.0])
+
+    # Sanity check
+    assert len(x_interfaces) == len(n_layers) + 1
+
+    # Ray start (in air) and direction 45 degrees
+    r0 = np.array([-2.0, 0.0])
+    theta0_deg = 45.0
+    T0 = unit([np.cos(rad(theta0_deg)), np.sin(rad(theta0_deg))])
+
+    # Trace
+    segments, T_out, crossings = trace_vertical_regions(x_interfaces, n_layers, r0, T0, exit_extend=5.0)
+
+    # Print results
+    theta_in = np.arctan2(T0[1], T0[0])
+    theta_out = np.arctan2(T_out[1], T_out[0])
+    print(f"Incident angle (deg) = {deg(theta_in):.6f}")
+    print(f"Exit angle     (deg) = {deg(theta_out):.6f}")
+    print(f"Difference     (deg) = {deg(theta_out - theta_in):.6e}")
+
+    print("\nCrossings (x_boundary, y, n_before->n_after):")
+    for xb, pt, n1, n2 in crossings:
+        print(f" x={xb:.3f}, y={pt[1]:.6f}, {n1:.3f} -> {n2:.3f}")
+
+    # lateral shift between entry into block A and exit from block B
+    if len(crossings) >= 2:
+        entry_pt = crossings[0][1]
+        exit_pt = crossings[-1][1]
+        lateral_shift = exit_pt[1] - entry_pt[1]
+        print(f"\nEntry y (at x={crossings[0][0]:.3f}) = {entry_pt[1]:.6f}")
+        print(f"Exit y  (at x={crossings[-1][0]:.3f}) = {exit_pt[1]:.6f}")
+        print(f"Lateral shift (exit - entry) = {lateral_shift:.6f}")
+
+    # Plot
+    all_x = []
+    all_y = []
+    for a,b in segments:
+        all_x.extend([a[0], b[0]])
+        all_y.extend([a[1], b[1]])
+    all_x = np.array(all_x); all_y = np.array(all_y)
+    x_span = all_x.max() - all_x.min()
+    y_span = all_y.max() - all_y.min()
+    pad_x = max(0.5, 0.15 * x_span)
+    pad_y = max(0.5, 0.15 * y_span)
+
+    fig, ax = plt.subplots(figsize=(10,6))
+
+    # draw blocks rectangles (vertical)
+    block_height = 2.0
+    # block A (n=2)
+    ax.add_patch(plt.Rectangle((x_left, -block_height), x_mid - x_left, 2*block_height,
+                               color='orange', alpha=0.35, label='Block A n=2.0'))
+    # block B (n=3)
+    ax.add_patch(plt.Rectangle((x_mid, -block_height), x_right - x_mid, 2*block_height,
+                               color='lightblue', alpha=0.35, label='Block B n=3.0'))
+
+    # plot segments
+    for a,b in segments:
+        ax.plot([a[0], b[0]], [a[1], b[1]], '-k', lw=1.4)
+        ax.plot(a[0], a[1], 'ko', ms=3)
+
+    # mark crossings
+    for xb, pt, n1, n2 in crossings:
+        # green if n increases, red if decreases
+        color = 'green' if n2 > n1 else 'red'
+        ax.plot(pt[0], pt[1], marker='o', color=color, markersize=6)
+        ax.text(pt[0]+0.05, pt[1]+0.05, f"{n1:.2f}->{n2:.2f}", fontsize=9)
+
+    # mark source
+    ax.scatter([r0[0]], [r0[1]], marker='*', color='magenta', s=120, label='source')
+
+    ax.set_xlim(all_x.min() - pad_x, all_x.max() + pad_x)
+    ax.set_ylim(all_y.min() - pad_y, all_y.max() + pad_y)
+    ax.set_aspect('equal', 'box')
+    ax.set_xlabel('x'); ax.set_ylabel('y')
+    ax.set_title('Ray through two-block slab (block A n=2, block B n=3)')
+    ax.legend()
+    plt.tight_layout()
+    plt.show()
+
+if __name__ == "__main__":
+    main()
